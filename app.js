@@ -380,6 +380,7 @@ function renderTree() {
         edgesSvg.append(path);
     });
 
+    showNodeMenu(layer, elements.get(selected), maxX, maxY);
     layer.style.transform = `scale(${scale})`;
     canvas.scrollLeft = scrollLeft;
     canvas.scrollTop = scrollTop;
@@ -568,23 +569,9 @@ function moveDrag(e) {
     if (Math.abs(dx) + Math.abs(dy) > 7) drag.moved = true;
     if (!drag.moved) return;
 
-    const source = current().nodes.find(n => n.id === drag.id);
     const el = $(`.tree-node[data-id="${drag.id}"]`);
-    const box = $('#treeLayer').getBoundingClientRect();
-    const x1 = source.x + NODE_W / 2;
-    const y1 = source.y + el.offsetHeight / 2;
-    let line = $('#dragLine');
-
-    if (!line) {
-        line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-        line.id = 'dragLine';
-        line.setAttribute('class', 'tree-edge');
-        line.setAttribute('stroke-dasharray', '6 5');
-        edgesSvg.append(line);
-    }
-
-    line.setAttribute('d',
-        `M${x1},${y1} L${(e.clientX - box.left) / scale},${(e.clientY - box.top) / scale}`);
+    el.style.transform = `translate(${(e.clientX - drag.x) / scale}px,${(e.clientY - drag.y) / scale}px)`;
+    el.style.zIndex = 9;
 
     const target = nodeAt(e.clientX, e.clientY, drag.id);
 
@@ -596,20 +583,20 @@ function endDrag(e) {
 
     stopListening();
 
-    // Arrastar de A até B: B vira uma ramificação de A
+    // O bloco arrastado vira filho daquele onde foi solto
     const source = drag.id;
     const wasMoved = drag.moved;
     const target = wasMoved ? nodeAt(e.clientX, e.clientY, source) : null;
 
     if (target) {
-        const child = current().nodes.find(n => n.id === target.dataset.id);
+        const dest = target.dataset.id;
 
-        if (!descendants(child.id).includes(source)) {
-            child.parent = source;
-            current().nodes.find(n => n.id === source).collapsed = false;
-            notify('Ramificação criada.');
+        if (!descendants(source).includes(dest)) {
+            current().nodes.find(n => n.id === source).parent = dest;
+            current().nodes.find(n => n.id === dest).collapsed = false;
+            notify('Bloco movido.');
         } else {
-            notify('Não é possível criar uma relação circular.');
+            notify('Não é possível mover um bloco para dentro dos próprios filhos.');
         }
     }
 
@@ -627,6 +614,8 @@ function endDrag(e) {
 }
 
 function editTitle() {
+    editing = selected;
+    document.body.classList.add('editing');
     $('#editTitle')?.focus();
     $('#editTitle')?.select();
 }
@@ -673,7 +662,7 @@ document.addEventListener('keydown', e => {
 // Arrastar o fundo move a visão (no celular o toque já faz isso)
 $('#canvas').addEventListener('pointerdown', e => {
     if (e.pointerType !== 'mouse' || e.button !== 0) return;
-    if (e.target.closest('.tree-node, .toolbar')) return;
+    if (e.target.closest('.tree-node, .toolbar, .node-menu')) return;
 
     e.preventDefault();
 
@@ -987,6 +976,94 @@ function exportPng() {
 }
 
 if ($('#exportPng')) $('#exportPng').onclick = exportPng;
+
+// SÓ O MAPA: opções no bloco e um menu flutuante
+let editing = null;
+
+function showNodeMenu(layer, el, maxX, maxY) {
+    if (editing !== selected || !el) {
+        editing = null;
+        document.body.classList.remove('editing');
+    }
+    if (!el) return;
+
+    const n = current().nodes.find(x => x.id === selected);
+    const menu = document.createElement('div');
+    menu.className = 'node-menu';
+
+    [
+        ['＋ Irmão', () => addNode(n.parent)],
+        ['＋ Filho', () => addNode(n.id)],
+        ['✎ Editar', editTitle],
+        ['🗑 Excluir', deleteNode]
+    ].forEach(([label, action]) => {
+        const b = document.createElement('button');
+        b.textContent = label;
+        b.onclick = action;
+        menu.append(b);
+    });
+
+    menu.style.left = el.style.left;
+    menu.style.top = parseFloat(el.style.top) + el.offsetHeight + 8 + 'px';
+    layer.append(menu);
+    layer.style.width = maxX + 160 + 'px';
+    layer.style.height = maxY + 60 + 'px';
+}
+
+function setupFocusLayout() {
+    const toggle = document.createElement('button');
+    toggle.className = 'fab';
+    toggle.textContent = '☰';
+    toggle.title = 'Menu';
+
+    const panel = document.createElement('div');
+    panel.className = 'panel';
+    panel.hidden = true;
+
+    const move = s => $$(s).forEach(el => panel.append(el));
+    ['#mapTitle', '#mapList', '#newMap', '.nav', '#addRoot', '#collapseAll',
+        '#expandAll', '.zoom', '#themeSelect', '#export', '#exportPng'].forEach(move);
+
+    const undoButton = document.createElement('button');
+    undoButton.className = 'secondary';
+    undoButton.textContent = '↶ Desfazer';
+    undoButton.onclick = undo;
+    panel.append(undoButton);
+
+    toggle.onclick = () => panel.hidden = !panel.hidden;
+    document.body.append(toggle, panel);
+
+    const done = document.createElement('button');
+    done.className = 'primary done';
+    done.textContent = 'Concluir';
+    done.onclick = () => {
+        editing = null;
+        document.body.classList.remove('editing');
+    };
+    $('.inspector').append(done);
+
+    // Clique no fundo fecha as opções
+    const canvas = $('#canvas');
+    let down = null;
+    canvas.addEventListener('pointerdown', e => down = [e.clientX, e.clientY]);
+    canvas.addEventListener('click', e => {
+        panel.hidden = true;
+        if (e.target.closest('.tree-node, .node-menu') || !e.target.isConnected) return;
+        if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 7) return;
+        selected = null;
+        renderTree();
+        renderInspector();
+    });
+
+    // Ctrl + roda do mouse: zoom
+    canvas.addEventListener('wheel', e => {
+        if (!e.ctrlKey) return;
+        e.preventDefault();
+        $(e.deltaY < 0 ? '#zoomIn' : '#zoomOut').click();
+    }, { passive: false });
+}
+
+setupFocusLayout();
 
 // INICIALIZAÇÃO
 
