@@ -92,6 +92,7 @@ function save() {
 }
 
 let undoStack = [];
+let redoStack = [];
 let snapshot = localStorage.getItem(KEY);
 let lastEdit = 0;
 
@@ -106,6 +107,7 @@ function remember() {
         if (undoStack.length > 50) undoStack.shift();
     }
 
+    redoStack = [];
     snapshot = now;
     lastEdit = Date.now();
 }
@@ -113,6 +115,7 @@ function remember() {
 function undo() {
     if (!undoStack.length) return notify('Nada para desfazer.');
 
+    redoStack.push(snapshot);
     snapshot = undoStack.pop();
     maps.splice(0, maps.length, ...JSON.parse(snapshot));
     if (!maps.some(m => m.id === active)) active = maps[0]?.id;
@@ -1256,6 +1259,110 @@ function setupHelp() {
 }
 
 setupHelp();
+
+// PÁGINA INICIAL: nome, slogan, barra do mapa e modelos prontos
+function redo() {
+    if (!redoStack.length) return notify('Nada para refazer.');
+
+    undoStack.push(snapshot);
+    snapshot = redoStack.pop();
+    maps.splice(0, maps.length, ...JSON.parse(snapshot));
+    if (!maps.some(m => m.id === active)) active = maps[0]?.id;
+    selected = null;
+    save();
+    render();
+}
+
+// [nome, formato, central, { ramo: [subitens] }]
+const READY = [
+    ['Plano de estudos', 'right', 'Nome do curso', {
+        'Matéria 1': ['Tópico', 'Tópico'],
+        'Matéria 2': ['Tópico', 'Tópico'],
+        'Matéria 3': ['Tópico', 'Tópico']
+    }],
+    ['Planejamento de projeto', 'down', 'Nome do projeto', {
+        'Objetivo': ['Resultado esperado'],
+        'Etapas': ['Etapa 1', 'Etapa 2'],
+        'Prazos': ['Data de entrega']
+    }],
+    ['Brainstorming', 'radial', 'Tema central', {
+        'Ideia 1': ['Detalhe'], 'Ideia 2': ['Detalhe'], 'Ideia 3': ['Detalhe'],
+        'Ideia 4': ['Detalhe'], 'Ideia 5': ['Detalhe']
+    }],
+    ['Metas do ano', 'right', 'Minhas metas', {
+        'Saúde': ['Meta', 'Próximo passo'],
+        'Carreira': ['Meta', 'Próximo passo'],
+        'Pessoal': ['Meta', 'Próximo passo']
+    }]
+];
+
+function useReady([name, mode, center, branches]) {
+    const block = (title, parent, color) =>
+        ({ id: id(), parent, title, note: '', tag: ' ', color, collapsed: false });
+    const root = block(center, null, 'violet');
+    const nodes = [root];
+
+    Object.entries(branches).forEach(([title, items], i) => {
+        const branch = block(title, root.id, colors[i % colors.length]);
+        nodes.push(branch, ...items.map(t => block(t, branch.id, branch.color)));
+    });
+
+    maps.unshift({ id: id(), title: name, layout: mode, nodes });
+    active = maps[0].id;
+    selected = null;
+
+    view('editor');
+    render();
+    changed();
+    $('.mapcard').scrollIntoView({ behavior: 'smooth' });
+    centerRoot();
+    notify('Modelo criado. Dê um duplo clique num bloco para escrever o nome.');
+}
+
+function setupHome() {
+    const make = (tag, className, html) => {
+        const el = document.createElement(tag);
+        el.className = className;
+        el.innerHTML = html;
+        return el;
+    };
+
+    const hero = make('header', 'hero', `
+        <h1>MindTree</h1>
+        <p class="slogan">Plante uma ideia e veja ela ramificar.</p>
+        <p>Criador de mapas mentais grátis para organizar estudos, projetos e metas.
+        Toque num bloco para criar ramificações, arraste para reorganizar e exporte
+        em PNG. Sem cadastro: seus mapas ficam salvos neste navegador.</p>`);
+    $('#editorView').prepend(hero);
+
+    const canvas = $('#canvas');
+    canvas.parentElement.classList.add('mapcard');
+
+    const bar = make('div', 'mapbar', '');
+    const button = (text, title, action, className = '') => {
+        const b = make('button', className, text);
+        b.title = title;
+        b.setAttribute('aria-label', title);
+        b.onclick = action;
+        bar.append(b);
+    };
+    bar.append($('.fab'));
+    button('↶', 'Desfazer', undo);
+    button('↷', 'Refazer', redo);
+    button('⤓ Exportar', 'Exportar PNG', exportPng, 'export-main');
+    canvas.before(bar, $('.panel'));
+
+    const models = make('section', 'models', '<h2>Modelos prontos</h2><div></div>');
+    READY.forEach(model => {
+        const card = make('button', '',
+            `<strong>${model[0]}</strong><small>${Object.keys(model[3]).slice(0, 3).join(' · ')}</small>`);
+        card.onclick = () => useReady(model);
+        models.lastElementChild.append(card);
+    });
+    $('.help').before(models);
+}
+
+setupHome();
 
 // INICIALIZAÇÃO
 
