@@ -7,6 +7,17 @@ const THEMES = ['default', 'light', 'forest', 'midnight'];
 const NODE_W = 178;
 const BRANCH_COLORS = ['#8979f5', '#3bb3a5', '#e0a44a', '#d96c9b', '#4c9be8', '#7bc45c'];
 let lastTap = {};
+let ringId = null;
+let ringTimer = null;
+
+function markParent(nid) {
+    ringId = nid;
+    clearTimeout(ringTimer);
+    ringTimer = setTimeout(() => {
+        ringId = null;
+        $$('.new-parent').forEach(el => el.classList.remove('new-parent'));
+    }, 4000);
+}
 const edgesSvg = $('#edges');
 
 let maps = [];
@@ -310,7 +321,7 @@ function renderTree() {
         const kids = m.nodes.some(x => x.parent === n.id);
         const el = document.createElement('div');
 
-        el.className = 'tree-node' + (selected === n.id ? ' selected' : '') + (n.parent ? '' : ' root');
+        el.className = 'tree-node' + (selected === n.id ? ' selected' : '') + (n.parent ? '' : ' root') + (ringId === n.id ? ' new-parent' : '');
         el.dataset.id = n.id;
         el.dataset.color = n.color || 'violet';
         el.style.touchAction = 'none';
@@ -565,6 +576,7 @@ function stopListening() {
 
 function cancelDrag() {
     stopListening();
+    document.body.classList.remove('dragging');
     drag = null;
     renderTree();
 }
@@ -588,9 +600,8 @@ function moveDrag(e) {
     if (Math.abs(dx) + Math.abs(dy) > 7) drag.moved = true;
     if (!drag.moved) return;
 
-    const el = $(`.tree-node[data-id="${drag.id}"]`);
-    el.style.transform = `translate(${(e.clientX - drag.x) / scale}px,${(e.clientY - drag.y) / scale}px)`;
-    el.style.zIndex = 9;
+    $(`.tree-node[data-id="${drag.id}"]`).classList.add('drag-source');
+    document.body.classList.add('dragging');
 
     const target = nodeAt(e.clientX, e.clientY, drag.id);
 
@@ -601,6 +612,7 @@ function endDrag(e) {
     if (!drag) return;
 
     stopListening();
+    document.body.classList.remove('dragging');
 
     // O bloco arrastado vira filho daquele onde foi solto
     const source = drag.id;
@@ -613,6 +625,7 @@ function endDrag(e) {
         if (!descendants(source).includes(dest)) {
             current().nodes.find(n => n.id === source).parent = dest;
             current().nodes.find(n => n.id === dest).collapsed = false;
+            markParent(dest);
             notify('Bloco movido.');
         } else {
             notify('Não é possível mover um bloco para dentro dos próprios filhos.');
@@ -896,20 +909,8 @@ $('#mapTitle').oninput = e => {
 
 $('#export').onclick = exportJSON;
 
-$('#zoomIn').onclick = () => {
-    scale = Math.min(1.5, scale + 0.1);
-    renderTree();
-};
-
-$('#zoomOut').onclick = () => {
-    scale = Math.max(0.55, scale - 0.1);
-    renderTree();
-};
-
-$('#resetZoom').onclick = () => {
-    scale = 1;
-    renderTree();
-};
+$('#zoomIn').onclick = () => setZoom(scale * 1.2);
+$('#zoomOut').onclick = () => setZoom(scale / 1.2);
 
 $$('.nav').forEach(b => {
     b.onclick = () => {
@@ -1024,6 +1025,8 @@ function showNodeMenu(layer, el, maxX, maxY) {
 
     menu.style.left = el.style.left;
     menu.style.top = parseFloat(el.style.top) + el.offsetHeight + 8 + 'px';
+    menu.style.transformOrigin = '0 0';
+    menu.style.transform = `scale(${1 / Math.min(1, scale)})`;
     layer.append(menu);
     layer.style.width = maxX + 160 + 'px';
     layer.style.height = maxY + 60 + 'px';
@@ -1078,7 +1081,7 @@ function setupFocusLayout() {
     canvas.addEventListener('wheel', e => {
         if (!e.ctrlKey) return;
         e.preventDefault();
-        $(e.deltaY < 0 ? '#zoomIn' : '#zoomOut').click();
+        setZoom(scale * (e.deltaY < 0 ? 1.1 : 1 / 1.1));
     }, { passive: false });
 }
 
@@ -1363,6 +1366,82 @@ function setupHome() {
 }
 
 setupHome();
+
+// ZOOM: mantém o centro da tela no lugar
+function setZoom(value) {
+    const canvas = $('#canvas');
+    const x = (canvas.scrollLeft + canvas.clientWidth / 2) / scale;
+    const y = (canvas.scrollTop + canvas.clientHeight / 2) / scale;
+
+    scale = Math.min(2, Math.max(0.1, value));
+    renderTree();
+
+    canvas.scrollLeft = x * scale - canvas.clientWidth / 2;
+    canvas.scrollTop = y * scale - canvas.clientHeight / 2;
+}
+
+// Ajusta o zoom para o mapa inteiro aparecer
+function fitMap() {
+    const boxes = () => $$('.tree-node').map(el => [
+        el.offsetLeft, el.offsetTop,
+        el.offsetLeft + el.offsetWidth, el.offsetTop + el.offsetHeight
+    ]);
+    const bounds = () => {
+        const b = boxes();
+        return [0, 1, 2, 3].map(i => Math[i < 2 ? 'min' : 'max'](...b.map(x => x[i])));
+    };
+    if (!$('.tree-node')) return;
+
+    const canvas = $('#canvas');
+    let [x1, y1, x2, y2] = bounds();
+
+    scale = Math.max(0.1, Math.min(1,
+        (canvas.clientWidth - 40) / (x2 - x1),
+        (canvas.clientHeight - 140) / (y2 - y1)));
+    selected = null;
+    renderTree();
+    renderInspector();
+
+    [x1, y1, x2, y2] = bounds();
+    canvas.scrollLeft = (x1 + x2) / 2 * scale - canvas.clientWidth / 2;
+    canvas.scrollTop = 50 + (y1 + y2) / 2 * scale - canvas.clientHeight / 2;
+}
+
+function setupZoom() {
+    const box = document.createElement('div');
+    box.className = 'zoombar';
+
+    [['−', 'Diminuir', () => setZoom(scale / 1.2)],
+     ['+', 'Aumentar', () => setZoom(scale * 1.2)],
+     ['⛶ Ver tudo', 'Ver o mapa inteiro', fitMap]
+    ].forEach(([text, title, action]) => {
+        const b = document.createElement('button');
+        b.textContent = text;
+        b.title = title;
+        b.onclick = action;
+        box.append(b);
+    });
+    $('.mapcard').append(box);
+
+    // Pinça com dois dedos
+    const canvas = $('#canvas');
+    const distance = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    let pinch = null;
+
+    canvas.addEventListener('touchstart', e => {
+        if (e.touches.length !== 2) return;
+        if (drag) cancelDrag();
+        pinch = { distance: distance(e.touches), scale };
+    });
+    canvas.addEventListener('touchmove', e => {
+        if (!pinch || e.touches.length !== 2) return;
+        e.preventDefault();
+        setZoom(pinch.scale * distance(e.touches) / pinch.distance);
+    }, { passive: false });
+    canvas.addEventListener('touchend', () => pinch = null);
+}
+
+setupZoom();
 
 // INICIALIZAÇÃO
 
