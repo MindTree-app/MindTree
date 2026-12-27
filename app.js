@@ -342,7 +342,7 @@ function renderTree() {
 
     elements.forEach((el, i) => heights.set(i, el.offsetHeight || 90));
 
-    layout(nodes, heights);
+    arrange(nodes, heights);
 
     let maxX = 0;
     let maxY = 0;
@@ -367,6 +367,22 @@ function renderTree() {
         if (!p) return;
 
         const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        const mode = current().layout;
+        if (mode === 'down' || mode === 'radial') {
+            const cx = o => o.x + NODE_W / 2;
+            const cy = o => o.y + heights.get(o.id) / 2;
+            const top = p.y + heights.get(p.id);
+            const half = (top + n.y) / 2;
+
+            path.setAttribute('d', mode === 'radial'
+                ? `M${cx(p)},${cy(p)} L${cx(n)},${cy(n)}`
+                : `M${cx(p)},${top} C${cx(p)},${half} ${cx(n)},${half} ${cx(n)},${n.y}`);
+            path.setAttribute('class', 'tree-edge');
+            path.style.stroke = branchColor(n);
+            edgesSvg.append(path);
+            return;
+        }
+
         const right = n.x >= p.x;
         const x1 = p.x + (right ? NODE_W : 0);
         const x2 = n.x + (right ? 0 : NODE_W);
@@ -1064,6 +1080,182 @@ function setupFocusLayout() {
 }
 
 setupFocusLayout();
+
+// FORMATOS DE MAPA
+function arrange(nodes, heights) {
+    const mode = current().layout || 'right';
+    if ($('#layoutSelect')) $('#layoutSelect').value = mode;
+    if (mode === 'right') return layout(nodes, heights);
+
+    const ids = new Set(nodes.map(n => n.id));
+    const children = p => nodes.filter(n => n.parent === p);
+    const roots = nodes.filter(n => !n.parent || !ids.has(n.parent));
+
+    if (mode === 'down') layoutDown(roots, children, heights);
+    else layoutRadial(roots, children, heights);
+
+    // Centraliza na área visível
+    const canvas = $('#canvas');
+    const minX = Math.min(...nodes.map(n => n.x));
+    const minY = Math.min(...nodes.map(n => n.y));
+    const width = Math.max(...nodes.map(n => n.x + NODE_W)) - minX;
+    const height = Math.max(...nodes.map(n => n.y + heights.get(n.id))) - minY;
+    const dx = Math.max(40, (canvas.clientWidth / scale - width) / 2) - minX;
+    const dy = Math.max(40, ((canvas.clientHeight - 50) / scale - height) / 2) - minY;
+
+    nodes.forEach(n => {
+        n.x += dx;
+        n.y += dy;
+    });
+}
+
+// Árvore: de cima para baixo
+function layoutDown(roots, children, heights) {
+    const gap = 26;
+    const widths = new Map();
+    const levels = [];
+    const total = list =>
+        list.reduce((t, k) => t + widths.get(k.id), 0) + gap * Math.max(0, list.length - 1);
+
+    function measure(n, depth) {
+        const kids = children(n.id);
+        kids.forEach(k => measure(k, depth + 1));
+        widths.set(n.id, Math.max(NODE_W, total(kids)));
+        levels[depth] = Math.max(levels[depth] || 0, heights.get(n.id));
+    }
+
+    function place(n, depth, left) {
+        const kids = children(n.id);
+        let x = left + (widths.get(n.id) - total(kids)) / 2;
+
+        n.x = left + (widths.get(n.id) - NODE_W) / 2;
+        n.y = levels.slice(0, depth).reduce((t, h) => t + h + 80, 0);
+
+        kids.forEach(k => {
+            place(k, depth + 1, x);
+            x += widths.get(k.id) + gap;
+        });
+    }
+
+    roots.forEach(r => measure(r, 0));
+
+    let left = 0;
+    roots.forEach(r => {
+        place(r, 0, left);
+        left += widths.get(r.id) + gap * 2;
+    });
+}
+
+// Todos os lados: o principal no centro e os ramos ao redor
+function layoutRadial(roots, children, heights) {
+    const leaves = n => children(n.id).reduce((t, k) => t + leaves(k), 0) || 1;
+    const rings = [];
+
+    function spread(list, depth, from, to) {
+        const sum = list.reduce((t, n) => t + leaves(n), 0);
+
+        list.forEach(n => {
+            const size = (to - from) * leaves(n) / sum;
+            (rings[depth] ||= []).push({ n, angle: from + size / 2 });
+            spread(children(n.id), depth + 1, from, from + size);
+            from += size;
+        });
+    }
+
+    const single = roots.length === 1;
+    if (single) rings[0] = [{ n: roots[0], angle: 0 }];
+    spread(single ? children(roots[0].id) : roots, 1, -Math.PI, Math.PI);
+
+    // Cada bloco se afasta do centro só o necessário para não sobrepor outro
+    const placed = [];
+    const radius = new Map();
+
+    rings.forEach((ring, depth) => ring.forEach(({ n, angle }) => {
+        let r = depth ? (radius.get(n.parent) || 0) + 160 : 0;
+        const hits = () => placed.some(o =>
+            Math.abs(o.x - n.x) < NODE_W + 24 &&
+            n.y < o.y + heights.get(o.id) + 24 &&
+            o.y < n.y + heights.get(n.id) + 24);
+
+        do {
+            n.x = r * 1.25 * Math.cos(angle);
+            n.y = r * Math.sin(angle);
+            r += 16;
+        } while (hits());
+
+        radius.set(n.id, r);
+        placed.push(n);
+    }));
+}
+
+function centerRoot() {
+    const root = $('.tree-node.root');
+    if (!root) return;
+
+    const canvas = $('#canvas');
+    const mode = current().layout || 'right';
+
+    canvas.scrollLeft = mode === 'right' ? 0 :
+        (root.offsetLeft + NODE_W / 2) * scale - canvas.clientWidth / 2;
+    canvas.scrollTop = mode === 'down' ? 0 :
+        (root.offsetTop + 50) * scale - canvas.clientHeight / 2;
+}
+
+// INSTRUÇÕES E FAQ, abaixo da área do mapa
+function setupHelp() {
+    const select = document.createElement('select');
+    select.id = 'layoutSelect';
+    select.className = 'secondary';
+    select.setAttribute('aria-label', 'Formato do mapa');
+    select.innerHTML = `
+        <option value="right">Só para a direita</option>
+        <option value="down">Árvore</option>
+        <option value="radial">Para todos os lados</option>`;
+    select.onchange = () => {
+        current().layout = select.value;
+        renderTree();
+        centerRoot();
+        changed();
+    };
+    $('.panel').prepend(select);
+
+    const help = document.createElement('section');
+    help.className = 'help';
+    const faq = [
+        ['Onde meus mapas ficam salvos?', 'Neste navegador, automaticamente. Limpar os dados do navegador apaga os mapas, então exporte cópias.'],
+        ['Como faço uma cópia?', 'No menu ☰, exporte em JSON (dados do mapa) ou PNG (imagem).'],
+        ['Juntei ou excluí sem querer. E agora?', 'Use Ctrl+Z ou o botão Desfazer no menu ☰.'],
+        ['Como mudo o formato do mapa?', 'No menu ☰, escolha: só para a direita, árvore ou para todos os lados.'],
+        ['Vai ter modelos prontos?', 'Sim, novas funções como essa estão planejadas.']
+    ];
+    help.innerHTML = `
+        <h2>Como usar</h2>
+        <ul>
+            <li>Clique num bloco para criar um irmão ou filho, editar ou excluir.</li>
+            <li>Arraste um bloco até outro: o arrastado vira filho.</li>
+            <li>Use − e + no bloco para recolher ou expandir o ramo.</li>
+            <li>Atalhos: Tab (filho), Enter (irmão), F2 (editar), Delete (excluir), Espaço (recolher).</li>
+        </ul>
+        <h2>Perguntas frequentes</h2>
+        ${faq.map(([q, a]) => `<details><summary>${q}</summary><p>${a}</p></details>`).join('')}`;
+    $('#editorView').append(help);
+
+    for (let p = $('#canvas').parentElement; p && p !== document.body; p = p.parentElement) {
+        p.classList.add('flow');
+    }
+
+    const link = document.createElement('button');
+    link.className = 'secondary';
+    link.textContent = '? Ajuda e FAQ';
+    link.onclick = () => {
+        $('.panel').hidden = true;
+        view('editor');
+        help.scrollIntoView({ behavior: 'smooth' });
+    };
+    $('.panel').append(link);
+}
+
+setupHelp();
 
 // INICIALIZAÇÃO
 
